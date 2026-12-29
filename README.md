@@ -140,7 +140,9 @@ utils/
   notifications.ts   Notification setup
   storage.js         AsyncStorage helpers
   localDb.ts         On-device tables for shopping lists, recipes, workouts and body stats
+  shoppingList.ts    Current shopping list, shared by the tab and voice commands
   shoppingHistory.ts Shopping suggestion history
+  voice/             Voice commands: speech, OpenAI request and the actions it can take
   recipes.ts         Recipe model and storage
   ingredients.ts     Reads, scales and merges ingredient amounts
 constants/           Theme colours
