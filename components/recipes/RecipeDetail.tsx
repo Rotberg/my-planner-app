@@ -2,7 +2,8 @@ import { useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BackHandler, Pressable, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { Need, parseIngredients, parseSteps, scaledText, toNeed } from '../../utils/ingredients';
-import { formatMinutes, MAX_SERVES, Recipe } from '../../utils/recipes';
+import { MAX_SERVES } from '../../utils/recipeLimits';
+import { formatMinutes, Recipe } from '../../utils/recipes';
 
 type Props = {
   recipe: Recipe;

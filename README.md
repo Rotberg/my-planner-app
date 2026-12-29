@@ -35,6 +35,7 @@ A personal planner for Android and iOS, built with Expo and React Native. It kee
 
 ### 🍳 Recipes (in the Shopping tab)
 - Save recipes with servings, cooking time, ingredients and method. Type or paste ingredients one per line.
+- Import several recipes at once from a `.txt` file (the layout is described in `utils/recipeImport.ts`). Recipes you already have are skipped.
 - Change the number of servings and the amounts are worked out again
 - Add ingredients to the shopping list, leaving out what you already have. Amounts are added to matching items already on the list.
 
@@ -130,6 +131,8 @@ utils/
   localDb.ts         On-device tables for shopping lists, recipes, workouts and body stats
   shoppingHistory.ts Shopping suggestion history
   recipes.ts         Recipe model and storage
+  recipeImport.ts    Reads recipes from a text file
+  recipeLimits.ts    Limits shared by the recipe form and import
   ingredients.ts     Reads, scales and merges ingredient amounts
 constants/           Theme colours
 hooks/               Colour scheme hooks

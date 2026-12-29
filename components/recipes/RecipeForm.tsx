@@ -11,7 +11,8 @@ import {
   View,
 } from 'react-native';
 import { parseIngredients } from '../../utils/ingredients';
-import { MAX_SERVES, Recipe, RecipeInput } from '../../utils/recipes';
+import { MAX_NAME_LENGTH, MAX_SERVES } from '../../utils/recipeLimits';
+import { Recipe, RecipeInput } from '../../utils/recipes';
 import { useTheme } from '../../utils/theme';
 
 type Props = {
@@ -120,7 +121,7 @@ export default function RecipeForm({ visible, recipe, onSubmit, onDelete, onClos
                 placeholderTextColor={theme.placeholder}
                 value={fields.name}
                 onChangeText={set('name')}
-                maxLength={80}
+                maxLength={MAX_NAME_LENGTH}
                 autoFocus={!recipe}
               />
 
