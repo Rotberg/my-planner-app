@@ -19,6 +19,7 @@ export type TableName =
   | 'favorite_items'
   | 'shopping_lists'
   | 'shopping_list_items'
+  | 'recipes'
   | 'health_stats'
   | 'exercise_catalog'
   | 'workout_routines'

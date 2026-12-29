@@ -14,6 +14,8 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { z } from 'zod';
+import RecipesView from '../components/recipes/RecipesView';
+import { addNeedsToList, nameKey, Need, QUANTITY_PATTERN } from '../utils/ingredients';
 import {
   applyRecords,
   buildSuggestions,
@@ -55,10 +57,11 @@ const ShoppingItemFormSchema = z.object({
   quantity: z
     .string()
     .trim()
-    .refine((v) => v === '' || /^\d+(\.\d+)?$/.test(v), {
-      message: 'Quantity must be a number (e.g. 1, 2, 1.5).',
+    // Units come from recipes and imported lists.
+    .refine((v) => v === '' || QUANTITY_PATTERN.test(v), {
+      message: 'Quantity must be a number, with a unit if you need one (e.g. 2, 1.5 or 500 g).',
     })
-    .refine((v) => v === '' || Number(v) > 0, {
+    .refine((v) => v === '' || !QUANTITY_PATTERN.test(v) || parseFloat(v) > 0, {
       message: 'Quantity must be greater than zero.',
     }),
   category: z.enum(CATEGORIES),
@@ -108,7 +111,7 @@ function formatShortDate(iso: string) {
 
 export default function ShoppingScreen() {
   const theme = useTheme();
-  const [view, setView] = useState<'current' | 'history'>('current');
+  const [view, setView] = useState<'current' | 'recipes' | 'history'>('current');
 
   // Current list state (AsyncStorage)
   const [items, setItems] = useState<ShoppingItem[]>([]);
@@ -301,6 +304,34 @@ export default function ShoppingScreen() {
     ]);
   }
 
+  /** Adds a recipe's ingredients, topping up anything already on the list. */
+  function addFromRecipe(needs: Need[]) {
+    const { list, added, updated } = addNeedsToList<ShoppingItem>(itemsRef.current, needs, (name, quantity) => ({
+      id: `${Date.now()}-${Math.random()}`,
+      name,
+      quantity,
+      checked: false,
+      favorited: favoriteItems.some((f) => nameKey(f.name) === nameKey(name)),
+      // Use the category this item had last time.
+      category: normalizeCategory(itemHistory.find((h) => h.category && nameKey(h.name) === nameKey(name))?.category),
+    }));
+    persist(list);
+    remember(added.map((i) => ({ name: i.name })));
+
+    const parts = [
+      added.length > 0 ? `${added.length} added` : null,
+      updated > 0 ? `${updated} already on your list, amount updated` : null,
+    ].filter(Boolean);
+    Alert.alert(
+      'Shopping list updated',
+      parts.length > 0 ? `${parts.join('. ')}.` : 'Everything was already on your list.',
+      [
+        { text: 'Stay here', style: 'cancel' },
+        { text: 'View list', onPress: () => setView('current') },
+      ]
+    );
+  }
+
   // ─── Import from .csv / .txt ────────────────────────────────────────────────
   async function importFromFile() {
     try {
@@ -416,6 +447,10 @@ export default function ShoppingScreen() {
           : i
       )
     );
+    // Remember a changed category, so the item is grouped properly next time.
+    if (items.find((i) => i.id === editingId)?.category !== parsed.data.category) {
+      remember([{ name: parsed.data.name, category: parsed.data.category }]);
+    }
     setEditingId(null);
   }
 
@@ -548,27 +583,38 @@ export default function ShoppingScreen() {
   function TabBar() {
     return (
       <View className="flex-row mx-4 mt-4 mb-3 bg-stone-200 dark:bg-stone-700 rounded-xl p-1">
-        <Pressable
-          className={`flex-1 py-2 rounded-lg items-center ${view === 'current' ? 'bg-white dark:bg-stone-800 shadow-sm' : ''}`}
-          onPress={() => setView('current')}
-        >
-          <Text className={`text-sm font-semibold ${view === 'current' ? 'text-teal-700' : 'text-stone-500 dark:text-stone-400'}`}>
-            Current List
-          </Text>
-        </Pressable>
-        <Pressable
-          className={`flex-1 py-2 rounded-lg items-center ${view === 'history' ? 'bg-white dark:bg-stone-800 shadow-sm' : ''}`}
-          onPress={() => setView('history')}
-        >
-          <Text className={`text-sm font-semibold ${view === 'history' ? 'text-teal-700' : 'text-stone-500 dark:text-stone-400'}`}>
-            Saved Lists
-          </Text>
-        </Pressable>
+        {([
+          ['current', 'Current List'],
+          ['recipes', 'Recipes'],
+          ['history', 'Saved Lists'],
+        ] as const).map(([key, label]) => (
+          <Pressable
+            key={key}
+            className={`flex-1 py-2 rounded-lg items-center ${view === key ? 'bg-white dark:bg-stone-800 shadow-sm' : ''}`}
+            onPress={() => setView(key)}
+          >
+            <Text
+              className={`text-sm font-semibold ${view === key ? 'text-teal-700' : 'text-stone-500 dark:text-stone-400'}`}
+            >
+              {label}
+            </Text>
+          </Pressable>
+        ))}
       </View>
     );
   }
 
   const checkedCount = items.filter((i) => i.checked).length;
+
+  // ─── Recipes view ───────────────────────────────────────────────────────────
+  if (view === 'recipes') {
+    return (
+      <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: theme.background }}>
+        <TabBar />
+        <RecipesView onAddToList={addFromRecipe} />
+      </SafeAreaView>
+    );
+  }
 
   // ─── History view ───────────────────────────────────────────────────────────
   if (view === 'history') {
@@ -997,11 +1043,12 @@ export default function ShoppingScreen() {
 
             <TextInput
               className="border border-stone-200 dark:border-stone-700 rounded-lg px-3 py-2.5 text-[15px] text-stone-800 dark:text-stone-100 mb-3"
-              placeholder="Quantity (optional, numeric)…"
+              placeholder="Quantity (optional, e.g. 2 or 500 g)…"
               placeholderTextColor={theme.placeholder}
               value={editQty}
               onChangeText={setEditQty}
-              keyboardType="decimal-pad"
+              // Quantities from recipes have units, which the number pad can't type.
+              keyboardType={/[a-z]/i.test(items.find((i) => i.id === editingId)?.quantity ?? '') ? 'default' : 'decimal-pad'}
             />
 
             <Text className="text-xs font-semibold text-stone-500 dark:text-stone-400 mb-1.5">Category</Text>
