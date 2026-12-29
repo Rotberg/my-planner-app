@@ -33,6 +33,11 @@ A personal planner for Android and iOS, built with Expo and React Native. It kee
 - Save lists with an optional delivery date and reload them later
 - Import a list from a `.txt` or `.csv` file
 
+### 🍳 Recipes (in the Shopping tab)
+- Save recipes with servings, cooking time, ingredients and method. Type or paste ingredients one per line.
+- Change the number of servings and the amounts are worked out again
+- Add ingredients to the shopping list, leaving out what you already have. Amounts are added to matching items already on the list.
+
 ### 💷 Money
 - Monthly overview of what's left to spend after income, bills, unexpected costs and savings
 - Bills, subscriptions and income that repeat weekly, fortnightly, every 4 weeks, monthly, quarterly or yearly
@@ -122,8 +127,10 @@ utils/
   steps.ts           Health Connect step tracking
   notifications.ts   Notification setup
   storage.js         AsyncStorage helpers
-  localDb.ts         On-device tables for shopping lists, workouts and body stats
+  localDb.ts         On-device tables for shopping lists, recipes, workouts and body stats
   shoppingHistory.ts Shopping suggestion history
+  recipes.ts         Recipe model and storage
+  ingredients.ts     Reads, scales and merges ingredient amounts
 constants/           Theme colours
 hooks/               Colour scheme hooks
 docs/                Design specs and README screenshots
