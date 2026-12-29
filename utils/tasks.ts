@@ -1,11 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useFocusEffect } from '@react-navigation/native';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert } from 'react-native';
 import { cancelEventNotification, scheduleEventNotification } from './notifications';
 import { fromYMD, toYMD, todayYMD } from './dates';
 import { newId, quarantineKey } from './localDb';
 import { addMonthsClamped, daysInMonth } from './recurrence';
+import { revertRows } from './revert';
 import { loadData, saveData } from './storage';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -399,6 +400,157 @@ async function commitChange(change: Change): Promise<Task[]> {
   }
 }
 
+// ─── Changes ─────────────────────────────────────────────────────────────────
+// Each returns the change to make to the current list, or null for no change.
+// Shared by the task screens and voice commands.
+
+type TaskChange = (current: Task[]) => Change | null;
+
+export function addTaskChange(input: TaskInput): TaskChange {
+  return (current) => {
+    const task: Task = {
+      ...input,
+      id: newId(),
+      done: false,
+      notificationId: null,
+      createdAt: new Date().toISOString(),
+    };
+    return { next: [task, ...current], schedule: [task.id] };
+  };
+}
+
+export function updateTaskChange(id: string, input: TaskInput): TaskChange {
+  return (current) => {
+    const existing = current.find((t) => t.id === id);
+    if (!existing) return null;
+    const updated: Task = {
+      ...existing,
+      ...input,
+      notificationId: null,
+      // A new date starts a new monthly anchor.
+      anchorDay: input.date !== existing.date ? undefined : existing.anchorDay,
+    };
+    return {
+      next: current.map((t) => (t.id === id ? updated : t)),
+      cancel: [existing],
+      schedule: [id],
+    };
+  };
+}
+
+/**
+ * Deletes one task. A repeating series only ever has one live (undone)
+ * instance, and future repeats are projected from it, so deleting the live
+ * instance ends the series. Deleting a completed instance removes only that
+ * history entry.
+ */
+export function deleteTaskChange(id: string): TaskChange {
+  return (current) => {
+    const existing = current.find((t) => t.id === id);
+    if (!existing) return null;
+    return { next: current.filter((t) => t.id !== id), cancel: [existing] };
+  };
+}
+
+/**
+ * Toggles done. Completing a recurring task spawns its next instance;
+ * un-completing it removes that instance again (unless it's already done).
+ * Only an instance this tick created is ever removed.
+ */
+export function toggleDoneChange(id: string): TaskChange {
+  return (current) => {
+    const task = current.find((t) => t.id === id);
+    if (!task) return null;
+
+    if (!task.done) {
+      const updated: Task = { ...task, done: true, notificationId: null, nextId: undefined };
+      let spawned: Task | null = null;
+
+      if (task.recurrence !== 'none') {
+        const anchorDay = task.anchorDay ?? fromYMD(task.date).getDate();
+        // If completed late, skip ahead so the next instance isn't already overdue.
+        const today = todayYMD();
+        let nextDate = nextOccurrence(task.date, task.recurrence, anchorDay);
+        while (nextDate < today) nextDate = nextOccurrence(nextDate, task.recurrence, anchorDay);
+
+        // An identical upcoming instance already exists: don't spawn a
+        // duplicate, and don't link to it (it isn't ours to remove later).
+        const alreadyThere = current.some(
+          (t) => t.id !== id && t.title === task.title && t.date === nextDate && t.recurrence === task.recurrence
+        );
+        if (!alreadyThere) {
+          spawned = {
+            ...task,
+            id: newId(),
+            date: nextDate,
+            done: false,
+            notificationId: null,
+            nextId: undefined,
+            anchorDay,
+            createdAt: new Date().toISOString(),
+          };
+          updated.nextId = spawned.id;
+        }
+      }
+      const next = current.map((t) => (t.id === id ? updated : t));
+      return {
+        next: spawned ? [spawned, ...next] : next,
+        cancel: [task],
+        schedule: spawned ? [spawned.id] : [],
+      };
+    }
+
+    const updated: Task = { ...task, done: false, nextId: undefined, notificationId: null };
+    // Remove the instance this tick created, so the task isn't duplicated.
+    const spawned = task.nextId ? current.find((t) => t.id === task.nextId) : undefined;
+    const removeId = spawned && !spawned.done ? spawned.id : null;
+    return {
+      next: current.filter((t) => t.id !== removeId).map((t) => (t.id === id ? updated : t)),
+      cancel: spawned && removeId ? [spawned] : [],
+      schedule: [id],
+    };
+  };
+}
+
+// ─── Changes from outside the task screens ───────────────────────────────────
+
+const listeners = new Set<(tasks: Task[]) => void>();
+
+export type SavedTaskChange = { before: Task[]; after: Task[] };
+
+/** Saves a change and updates any open task screen. Throws if it can't be saved. */
+export function changeTasks(fn: TaskChange): Promise<SavedTaskChange> {
+  return enqueue(async () => {
+    const before = await loadTasks();
+    const change = fn(before);
+    if (!change) return { before, after: before };
+    const after = await commitChange(change);
+    listeners.forEach((listener) => listener(after));
+    return { before, after };
+  });
+}
+
+/** All tasks, once any changes in progress are saved. Throws if storage can't be read. */
+export function readTasks(): Promise<Task[]> {
+  return enqueue(loadTasks);
+}
+
+/** Undoes a change from `changeTasks`, including its reminders. */
+export function undoTaskChange({ before, after }: SavedTaskChange): Promise<SavedTaskChange> {
+  return changeTasks((current) => {
+    const reverted = revertRows(current, before, after);
+    const kept = new Set(reverted);
+    const existing = new Set(current);
+    // Restored tasks lost their reminder when they were changed, so set it again.
+    const restored = new Set(reverted.filter((t) => !existing.has(t)).map((t) => t.id));
+    return {
+      next: reverted.map((t) => (restored.has(t.id) ? { ...t, notificationId: null } : t)),
+      cancel: current.filter((t) => !kept.has(t)),
+      schedule: [...restored],
+    };
+  });
+}
+
 // ─── Hook ────────────────────────────────────────────────────────────────────
 
 /**
@@ -413,7 +565,7 @@ export function useTasks() {
 
   /** Runs a queued read-modify-write. `fn` returns the new list, or null for no change. */
   const mutate = useCallback(
-    (fn: (current: Task[]) => Change | null): Promise<boolean> =>
+    (fn: TaskChange): Promise<boolean> =>
       enqueue(async () => {
         let stage: 'read' | 'apply' | 'write' = 'read';
         try {
@@ -470,119 +622,17 @@ export function useTasks() {
     }, [reload])
   );
 
-  const addTask = useCallback(
-    (input: TaskInput) =>
-      mutate((current) => {
-        const task: Task = {
-          ...input,
-          id: newId(),
-          done: false,
-          notificationId: null,
-          createdAt: new Date().toISOString(),
-        };
-        return { next: [task, ...current], schedule: [task.id] };
-      }),
-    [mutate]
-  );
+  useEffect(() => {
+    listeners.add(setTasks);
+    return () => {
+      listeners.delete(setTasks);
+    };
+  }, []);
 
-  const updateTask = useCallback(
-    (id: string, input: TaskInput) =>
-      mutate((current) => {
-        const existing = current.find((t) => t.id === id);
-        if (!existing) return null;
-        const updated: Task = {
-          ...existing,
-          ...input,
-          notificationId: null,
-          // A new date starts a new monthly anchor.
-          anchorDay: input.date !== existing.date ? undefined : existing.anchorDay,
-        };
-        return {
-          next: current.map((t) => (t.id === id ? updated : t)),
-          cancel: [existing],
-          schedule: [id],
-        };
-      }),
-    [mutate]
-  );
-
-  /**
-   * Deletes one task. A repeating series only ever has one live (undone)
-   * instance, and future repeats are projected from it, so deleting the live
-   * instance ends the series. Deleting a completed instance removes only that
-   * history entry.
-   */
-  const deleteTask = useCallback(
-    (id: string) =>
-      mutate((current) => {
-        const existing = current.find((t) => t.id === id);
-        if (!existing) return null;
-        return { next: current.filter((t) => t.id !== id), cancel: [existing] };
-      }),
-    [mutate]
-  );
-
-  /**
-   * Toggles done. Completing a recurring task spawns its next instance;
-   * un-completing it removes that instance again (unless it's already done).
-   * Only an instance this tick created is ever removed.
-   */
-  const toggleDone = useCallback(
-    (id: string) =>
-      mutate((current) => {
-        const task = current.find((t) => t.id === id);
-        if (!task) return null;
-
-        if (!task.done) {
-          const updated: Task = { ...task, done: true, notificationId: null, nextId: undefined };
-          let spawned: Task | null = null;
-
-          if (task.recurrence !== 'none') {
-            const anchorDay = task.anchorDay ?? fromYMD(task.date).getDate();
-            // If completed late, skip ahead so the next instance isn't already overdue.
-            const today = todayYMD();
-            let nextDate = nextOccurrence(task.date, task.recurrence, anchorDay);
-            while (nextDate < today) nextDate = nextOccurrence(nextDate, task.recurrence, anchorDay);
-
-            // An identical upcoming instance already exists: don't spawn a
-            // duplicate, and don't link to it (it isn't ours to remove later).
-            const alreadyThere = current.some(
-              (t) => t.id !== id && t.title === task.title && t.date === nextDate && t.recurrence === task.recurrence
-            );
-            if (!alreadyThere) {
-              spawned = {
-                ...task,
-                id: newId(),
-                date: nextDate,
-                done: false,
-                notificationId: null,
-                nextId: undefined,
-                anchorDay,
-                createdAt: new Date().toISOString(),
-              };
-              updated.nextId = spawned.id;
-            }
-          }
-          const next = current.map((t) => (t.id === id ? updated : t));
-          return {
-            next: spawned ? [spawned, ...next] : next,
-            cancel: [task],
-            schedule: spawned ? [spawned.id] : [],
-          };
-        }
-
-        const updated: Task = { ...task, done: false, nextId: undefined, notificationId: null };
-        // Remove the instance this tick created, so the task isn't duplicated.
-        const spawned = task.nextId ? current.find((t) => t.id === task.nextId) : undefined;
-        const removeId = spawned && !spawned.done ? spawned.id : null;
-        return {
-          next: current.filter((t) => t.id !== removeId).map((t) => (t.id === id ? updated : t)),
-          cancel: spawned && removeId ? [spawned] : [],
-          schedule: [id],
-        };
-      }),
-    [mutate]
-  );
+  const addTask = useCallback((input: TaskInput) => mutate(addTaskChange(input)), [mutate]);
+  const updateTask = useCallback((id: string, input: TaskInput) => mutate(updateTaskChange(id, input)), [mutate]);
+  const deleteTask = useCallback((id: string) => mutate(deleteTaskChange(id)), [mutate]);
+  const toggleDone = useCallback((id: string) => mutate(toggleDoneChange(id)), [mutate]);
 
   return { tasks, reload, addTask, updateTask, deleteTask, toggleDone };
 }

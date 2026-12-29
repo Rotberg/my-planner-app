@@ -1,6 +1,6 @@
 import DateTimePicker from '@react-native-community/datetimepicker';
 import * as DocumentPicker from 'expo-document-picker';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
@@ -17,6 +17,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { z } from 'zod';
 import RecipesView from '../components/recipes/RecipesView';
 import QuantityInput from '../components/shopping/QuantityInput';
+import VoiceButton from '../components/voice/VoiceButton';
 import {
   addNeedsToList,
   EMPTY_QUANTITY,
@@ -28,36 +29,26 @@ import {
   splitQuantity,
 } from '../utils/ingredients';
 import {
-  applyRecords,
   buildSuggestions,
   HistoryEntry,
   loadHistory,
   mergeHistory,
-  saveHistory,
+  onHistoryChange,
+  rememberItems,
 } from '../utils/shoppingHistory';
-import { loadData, saveData } from '../utils/storage';
+import {
+  CATEGORIES,
+  Category,
+  changeShoppingList,
+  DEFAULT_CATEGORY,
+  newShoppingItem,
+  normalizeCategory,
+  ShoppingItem,
+  useShoppingList,
+} from '../utils/shoppingList';
 import { toYMD } from '../utils/dates';
 import { deleteRows, insertWithChildren, selectRows, upsertByName } from '../utils/localDb';
 import { useTheme } from '../utils/theme';
-
-const STORAGE_KEY = 'shopping';
-
-const CATEGORIES = [
-  'Fresh Food',
-  'Frozen Food',
-  'Bakery',
-  'Drinks',
-  'Household',
-  'Other',
-] as const;
-type Category = (typeof CATEGORIES)[number];
-const DEFAULT_CATEGORY: Category = 'Other';
-
-function normalizeCategory(value: string | null | undefined): Category {
-  return (CATEGORIES as readonly string[]).includes(value ?? '')
-    ? (value as Category)
-    : DEFAULT_CATEGORY;
-}
 
 const ShoppingItemFormSchema = z.object({
   name: z
@@ -82,15 +73,6 @@ const CatalogNameSchema = z
   .trim()
   .min(1, 'Please enter a name.')
   .max(80, 'Name is too long (max 80 characters).');
-
-type ShoppingItem = {
-  id: string;
-  name: string;
-  quantity: string;
-  checked: boolean;
-  favorited: boolean;
-  category: Category;
-};
 
 type SavedList = {
   id: string;
@@ -123,13 +105,8 @@ export default function ShoppingScreen() {
   const theme = useTheme();
   const [view, setView] = useState<'current' | 'recipes' | 'history'>('current');
 
-  // Current list state (AsyncStorage)
-  const [items, setItems] = useState<ShoppingItem[]>([]);
-  // Latest list, for async handlers that must not act on a stale snapshot.
-  const itemsRef = useRef<ShoppingItem[]>([]);
-  useEffect(() => {
-    itemsRef.current = items;
-  }, [items]);
+  // Current list, shared with voice commands
+  const items = useShoppingList();
   const [itemName, setItemName] = useState('');
   const [itemQty, setItemQty] = useState(EMPTY_QUANTITY);
   const [itemCategory, setItemCategory] = useState<Category>(DEFAULT_CATEGORY);
@@ -147,9 +124,6 @@ export default function ShoppingScreen() {
   const [localHistory, setLocalHistory] = useState<HistoryEntry[]>([]);
   const [remoteHistory, setRemoteHistory] = useState<{ name: string; category: string | null }[]>([]);
   const itemHistory = useMemo(() => mergeHistory(localHistory, remoteHistory), [localHistory, remoteHistory]);
-  // Serialises history updates: each one starts from the result of the last,
-  // and the first waits for the stored history to load.
-  const historyChain = useRef<Promise<HistoryEntry[]> | null>(null);
 
   // UI toggles
   const [showCatalog, setShowCatalog] = useState(false);
@@ -164,16 +138,10 @@ export default function ShoppingScreen() {
 
   // ─── Load on mount ──────────────────────────────────────────────────────────
   useEffect(() => {
-    loadData(STORAGE_KEY).then((stored) => {
-      if (stored) {
-        setItems(
-          stored.map((i: ShoppingItem) => ({ ...i, category: normalizeCategory(i.category) }))
-        );
-      }
-    });
     fetchCatalog();
     fetchFavorites();
     fetchHistory();
+    return onHistoryChange(setLocalHistory);
   }, []);
 
   useEffect(() => {
@@ -199,13 +167,8 @@ export default function ShoppingScreen() {
 
   /** Local add-history plus every item name from saved lists. */
   async function fetchHistory() {
-    if (!historyChain.current) {
-      historyChain.current = loadHistory().then((local) => {
-        setLocalHistory(local);
-        return local;
-      });
-    }
     try {
+      setLocalHistory(await loadHistory());
       const rows = await selectRows<SavedListItem & { created_at: string }>('shopping_list_items');
       setRemoteHistory(rows.map((r) => ({ name: String(r.name), category: r.category ?? null })));
     } catch (e) {
@@ -214,15 +177,7 @@ export default function ShoppingScreen() {
   }
 
   function remember(added: { name: string; category?: string }[]) {
-    if (added.length === 0) return;
-    // If an earlier update failed, start again from what's stored.
-    const base = (historyChain.current ?? loadHistory()).catch(() => loadHistory());
-    historyChain.current = base.then(async (current) => {
-      const next = applyRecords(current, added);
-      setLocalHistory(next);
-      await saveHistory(next);
-      return next;
-    });
+    rememberItems(added).catch((e) => console.error('Failed to update item history:', e));
   }
 
   async function fetchSavedLists() {
@@ -251,10 +206,27 @@ export default function ShoppingScreen() {
   }
 
   // ─── Current list helpers ───────────────────────────────────────────────────
-  async function persist(updated: ShoppingItem[]) {
-    itemsRef.current = updated;
-    setItems(updated);
-    await saveData(STORAGE_KEY, updated);
+  /** Saves a change to the list. Resolves to false (after alerting) if it failed. */
+  async function change(fn: (current: ShoppingItem[]) => ShoppingItem[]): Promise<boolean> {
+    try {
+      await changeShoppingList(fn);
+      return true;
+    } catch (e) {
+      console.error('Failed to save the shopping list:', e);
+      Alert.alert('Could not save', 'Your change was not saved. Your device storage may be full.');
+      return false;
+    }
+  }
+
+  /** Adds an item by name, unless it's already on the list. */
+  async function addByName(name: string, favorited: boolean) {
+    let added = false;
+    const ok = await change((current) => {
+      if (current.some((i) => i.name.toLowerCase() === name.toLowerCase())) return current;
+      added = true;
+      return [...current, newShoppingItem({ name, favorited })];
+    });
+    if (ok && added) remember([{ name }]);
   }
 
   function addItem() {
@@ -267,65 +239,33 @@ export default function ShoppingScreen() {
       Alert.alert('Invalid item', parsed.error.issues[0]?.message ?? 'Please check the form.');
       return;
     }
-    const newItem: ShoppingItem = {
-      id: Date.now().toString(),
-      name: parsed.data.name,
-      quantity: parsed.data.quantity,
-      checked: false,
-      favorited: false,
-      category: parsed.data.category,
-    };
-    persist([...items, newItem]);
+    const newItem = newShoppingItem(parsed.data);
+    change((current) => [...current, newItem]);
     remember([{ name: newItem.name, category: newItem.category }]);
     setItemName('');
     setItemQty(EMPTY_QUANTITY);
     setItemCategory(DEFAULT_CATEGORY);
   }
 
-  function addFromCatalog(name: string) {
-    if (items.some((i) => i.name.toLowerCase() === name.toLowerCase())) return;
-    remember([{ name }]);
-    persist([
-      ...items,
-      {
-        id: `${Date.now()}-${Math.random()}`,
-        name,
-        quantity: '',
-        checked: false,
-        favorited: false,
-        category: DEFAULT_CATEGORY,
-      },
-    ]);
-  }
-
-  function addFromFavorites(name: string) {
-    if (items.some((i) => i.name.toLowerCase() === name.toLowerCase())) return;
-    remember([{ name }]);
-    persist([
-      ...items,
-      {
-        id: `${Date.now()}-${Math.random()}`,
-        name,
-        quantity: '',
-        checked: false,
-        favorited: true,
-        category: DEFAULT_CATEGORY,
-      },
-    ]);
-  }
-
   /** Adds a recipe's ingredients, topping up anything already on the list. */
-  function addFromRecipe(needs: Need[]) {
-    const { list, added, updated } = addNeedsToList<ShoppingItem>(itemsRef.current, needs, (name, quantity) => ({
-      id: `${Date.now()}-${Math.random()}`,
-      name,
-      quantity,
-      checked: false,
-      favorited: favoriteItems.some((f) => nameKey(f.name) === nameKey(name)),
-      // Use the category this item had last time.
-      category: normalizeCategory(itemHistory.find((h) => h.category && nameKey(h.name) === nameKey(name))?.category),
-    }));
-    persist(list);
+  async function addFromRecipe(needs: Need[]) {
+    let added: ShoppingItem[] = [];
+    let updated = 0;
+    const ok = await change((current) => {
+      const result = addNeedsToList<ShoppingItem>(current, needs, (name, quantity) =>
+        newShoppingItem({
+          name,
+          quantity,
+          favorited: favoriteItems.some((f) => nameKey(f.name) === nameKey(name)),
+          // Use the category this item had last time.
+          category: normalizeCategory(itemHistory.find((h) => h.category && nameKey(h.name) === nameKey(name))?.category),
+        })
+      );
+      added = result.added;
+      updated = result.updated;
+      return result.list;
+    });
+    if (!ok) return;
     remember(added.map((i) => ({ name: i.name })));
 
     const parts = [
@@ -368,18 +308,11 @@ export default function ShoppingScreen() {
           skipped++;
           continue;
         }
-        newItems.push({
-          id: `${Date.now()}-${Math.random()}`,
-          name,
-          quantity,
-          checked: false,
-          favorited: false,
-          category: DEFAULT_CATEGORY,
-        });
+        newItems.push(newShoppingItem({ name, quantity }));
       }
 
       if (newItems.length > 0) {
-        persist([...items, ...newItems]);
+        if (!(await change((current) => [...current, ...newItems]))) return;
         remember(newItems.map((i) => ({ name: i.name })));
       }
 
@@ -395,13 +328,12 @@ export default function ShoppingScreen() {
   }
 
   function toggleChecked(id: string) {
-    persist(items.map((i) => (i.id === id ? { ...i, checked: !i.checked } : i)));
+    change((current) => current.map((i) => (i.id === id ? { ...i, checked: !i.checked } : i)));
   }
 
   async function toggleFavorite(item: ShoppingItem) {
     const nowFavorited = !item.favorited;
-    // Build from the latest list, so two quick taps can't undo each other.
-    persist(itemsRef.current.map((i) => (i.id === item.id ? { ...i, favorited: nowFavorited } : i)));
+    change((current) => current.map((i) => (i.id === item.id ? { ...i, favorited: nowFavorited } : i)));
     try {
       if (nowFavorited) {
         await upsertByName('favorite_items', item.name);
@@ -411,9 +343,7 @@ export default function ShoppingScreen() {
       }
     } catch (e) {
       console.error('Failed to update favourites:', e);
-      // Roll back against the latest list, not the snapshot from before the
-      // await, so changes made in the meantime aren't lost.
-      persist(itemsRef.current.map((i) => (i.id === item.id ? { ...i, favorited: !nowFavorited } : i)));
+      change((current) => current.map((i) => (i.id === item.id ? { ...i, favorited: !nowFavorited } : i)));
       Alert.alert('Could not update favourites', 'Saving to this device failed. Please try again.');
     }
     fetchFavorites();
@@ -422,7 +352,7 @@ export default function ShoppingScreen() {
   function confirmDeleteItem(id: string) {
     Alert.alert('Remove item', 'Remove this item from the list?', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Remove', style: 'destructive', onPress: () => persist(items.filter((i) => i.id !== id)) },
+      { text: 'Remove', style: 'destructive', onPress: () => change((current) => current.filter((i) => i.id !== id)) },
     ]);
   }
 
@@ -444,8 +374,8 @@ export default function ShoppingScreen() {
       Alert.alert('Invalid item', parsed.error.issues[0]?.message ?? 'Please check the form.');
       return;
     }
-    persist(
-      items.map((i) =>
+    change((current) =>
+      current.map((i) =>
         i.id === editingId
           ? {
               ...i,
@@ -464,11 +394,9 @@ export default function ShoppingScreen() {
   }
 
   function clearChecked() {
-    const unchecked = items.filter((i) => !i.checked);
-    if (unchecked.length === items.length) return;
     Alert.alert('Clear ticked', 'Remove all ticked items?', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Clear', style: 'destructive', onPress: () => persist(unchecked) },
+      { text: 'Clear', style: 'destructive', onPress: () => change((current) => current.filter((i) => !i.checked)) },
     ]);
   }
 
@@ -572,16 +500,10 @@ export default function ShoppingScreen() {
       {
         text: 'Load',
         onPress: () => {
-          persist(
-            list.items!.map((i) => ({
-              id: `${Date.now()}-${Math.random()}`,
-              name: i.name,
-              quantity: i.quantity ?? '',
-              checked: false,
-              favorited: false,
-              category: normalizeCategory(i.category),
-            }))
+          const loaded = list.items!.map((i) =>
+            newShoppingItem({ name: i.name, quantity: i.quantity ?? '', category: normalizeCategory(i.category) })
           );
+          change(() => loaded);
           setView('current');
         },
       },
@@ -712,7 +634,7 @@ export default function ShoppingScreen() {
     <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: theme.background }}>
       <TabBar />
       <ScrollView
-        contentContainerStyle={{ paddingBottom: 32 }}
+        contentContainerStyle={{ paddingBottom: 88 }}
         keyboardShouldPersistTaps="handled"
       >
 
@@ -736,7 +658,7 @@ export default function ShoppingScreen() {
                   <TouchableOpacity
                     key={c.id}
                     className="bg-stone-100 dark:bg-stone-800 rounded-full px-3 py-1.5 border border-stone-200 dark:border-stone-700"
-                    onPress={() => addFromCatalog(c.name)}
+                    onPress={() => addByName(c.name, false)}
                     onLongPress={() => confirmDeleteCatalog(c)}
                   >
                     <Text className="text-xs text-stone-600 dark:text-stone-300 font-medium">+ {c.name}</Text>
@@ -780,7 +702,7 @@ export default function ShoppingScreen() {
                     <TouchableOpacity
                       key={f.id}
                       className="bg-amber-50 rounded-full px-3 py-1.5 border border-amber-200"
-                      onPress={() => addFromFavorites(f.name)}
+                      onPress={() => addByName(f.name, true)}
                     >
                       <Text className="text-xs text-amber-800 font-medium">★ {f.name}</Text>
                     </TouchableOpacity>
@@ -1091,6 +1013,8 @@ export default function ShoppingScreen() {
           </Pressable>
         </KeyboardAvoidingView>
       </Modal>
+
+      <VoiceButton />
     </SafeAreaView>
   );
 }

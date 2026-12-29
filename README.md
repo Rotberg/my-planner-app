@@ -52,6 +52,12 @@ A personal planner for Android and iOS, built with Expo and React Native. It kee
 - Body stats log for weight, waist, chest, hips, arms and thighs, with automatic BMI
 - Daily step count and history from **Android Health Connect**, with a step goal
 
+### 🎙️ Voice commands (Tasks, Planner and Shopping tabs)
+- Tap the microphone and say what you want, such as "Add milk and 400 grams of sweetcorn, and dentist tomorrow at 3". You can also type it.
+- Adds, changes, ticks off and deletes tasks and shopping items, and answers questions about them
+- Asks before deleting anything, and every command can be undone
+- Needs your own [OpenAI API key](https://platform.openai.com/api-keys), which is billed separately from ChatGPT. The app asks for it the first time and keeps it in the phone's secure storage.
+
 ### 🌙 General
 - Light and dark mode that follow your system setting
 - Haptic feedback on tab presses
@@ -63,11 +69,16 @@ A personal planner for Android and iOS, built with Expo and React Native. It kee
 | Framework | [Expo](https://expo.dev) SDK 54, React Native 0.81, React 19 |
 | Navigation | [Expo Router](https://docs.expo.dev/router/introduction/) (file-based tabs) |
 | Styling | [NativeWind](https://www.nativewind.dev/) (Tailwind CSS) |
-| Storage | AsyncStorage on the device. Nothing is sent to a server. |
+| Storage | AsyncStorage on the device. Nothing is sent to a server unless you use voice commands (see [Privacy](#privacy)). |
+| Voice commands | [expo-speech-recognition](https://github.com/jamsch/expo-speech-recognition) and the OpenAI API |
 | Validation | [Zod](https://zod.dev) |
 | Health data | [react-native-health-connect](https://github.com/matinzd/react-native-health-connect) |
 | Notifications | expo-notifications |
 | Builds and updates | EAS Build and EAS Update |
+
+## Privacy
+
+Your data stays on the device unless you use a voice command. Each command sends OpenAI what you said, along with the names, dates and other details of your tasks (not their notes) and your shopping list. Money and health data are never sent. Your phone's speech recognition may also send the recording to Apple or Google.
 
 ## Getting started
 
@@ -95,7 +106,7 @@ npm run ios        # open on iOS
 npm run lint       # run ESLint
 ```
 
-> **Note:** Step tracking uses native modules (Health Connect), so it doesn't work in Expo Go. Use a development build for the full app:
+> **Note:** Step tracking uses native modules (Health Connect), so it doesn't work in Expo Go. Speech recognition doesn't either, but you can type commands there. Use a development build for the full app:
 >
 > ```bash
 > eas build --profile development --platform android
@@ -129,7 +140,9 @@ utils/
   notifications.ts   Notification setup
   storage.js         AsyncStorage helpers
   localDb.ts         On-device tables for shopping lists, recipes, workouts and body stats
+  shoppingList.ts    Current shopping list, shared by the tab and voice commands
   shoppingHistory.ts Shopping suggestion history
+  voice/             Voice commands: speech, OpenAI request and the actions it can take
   recipes.ts         Recipe model and storage
   ingredients.ts     Reads, scales and merges ingredient amounts
 constants/           Theme colours

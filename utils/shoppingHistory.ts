@@ -44,18 +44,27 @@ export function applyRecords(
   return [...map.values()];
 }
 
-export async function saveHistory(history: HistoryEntry[]) {
-  await saveData(HISTORY_KEY, history);
+let queue: Promise<unknown> = Promise.resolve();
+const listeners = new Set<(history: HistoryEntry[]) => void>();
+
+/** Records item names (and their category). One at a time, so none are lost. */
+export function rememberItems(added: { name: string; category?: string }[]): Promise<void> {
+  if (added.length === 0) return Promise.resolve();
+  const run = queue.catch(() => {}).then(async () => {
+    const next = applyRecords(await loadHistory(), added);
+    await saveData(HISTORY_KEY, next);
+    listeners.forEach((listener) => listener(next));
+  });
+  queue = run;
+  return run;
 }
 
-/** Records item names (and their category) and persists the result. */
-export async function recordItems(
-  current: HistoryEntry[],
-  added: { name: string; category?: string }[]
-): Promise<HistoryEntry[]> {
-  const next = applyRecords(current, added);
-  await saveHistory(next);
-  return next;
+/** Calls back with the history whenever items are added. Returns an unsubscribe function. */
+export function onHistoryChange(listener: (history: HistoryEntry[]) => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 /** Merges past entries from saved lists into local history (without persisting). */

@@ -4,6 +4,7 @@ import { Alert, ScrollView, Text, TouchableOpacity, View, useColorScheme } from 
 import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import TaskForm from '../components/TaskForm';
+import VoiceButton from '../components/voice/VoiceButton';
 import { buildMonthGrid, DAY_LABELS } from '../utils/dates';
 import {
   isSettled,
@@ -628,7 +629,7 @@ export default function PlannerScreen() {
       </View>
 
       {/* ── Items for selected day ── */}
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32 }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 88 }}>
         {!dayHasAnything ? (
           <Text className="text-center text-stone-400 dark:text-stone-500 mt-6 text-sm">
             Nothing for this day.
@@ -642,6 +643,8 @@ export default function PlannerScreen() {
           </>
         )}
       </ScrollView>
+
+      <VoiceButton />
 
       <TaskForm
         visible={formOpen}
