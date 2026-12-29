@@ -24,6 +24,7 @@ const MAPPING = {
   'dumbbell.fill': 'fitness-center',
   'sterlingsign.circle.fill': 'currency-pound',
   'gearshape.fill': 'settings',
+  'mic.fill': 'mic',
 } as IconMapping;
 
 /**

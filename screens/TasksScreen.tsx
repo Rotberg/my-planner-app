@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Alert, ScrollView, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import TaskForm from '../components/TaskForm';
+import VoiceButton from '../components/voice/VoiceButton';
 import {
   compareTasks,
   dailyProgress,
@@ -145,7 +146,7 @@ export default function TasksScreen() {
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32 }}>
+      <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 88 }}>
         {/* ── Daily progress ── */}
         <View className="bg-white dark:bg-stone-800 rounded-xl p-4 mb-4">
           {progress.total === 0 ? (
@@ -205,6 +206,8 @@ export default function TasksScreen() {
           </Text>
         )}
       </ScrollView>
+
+      <VoiceButton />
 
       <TaskForm
         visible={formOpen}

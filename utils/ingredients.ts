@@ -50,6 +50,9 @@ const UNITS = new Map(
   Object.entries(UNIT_ALIASES).flatMap(([unit, names]) => names.map((n) => [n, unit] as const))
 );
 
+/** Every unit the app knows, in its canonical form. */
+export const UNIT_NAMES = Object.keys(UNIT_ALIASES);
+
 /** Units that are abbreviations, so they never take a plural "s". */
 const ABBREVIATED = new Set(['g', 'kg', 'ml', 'l', 'oz', 'lb', 'tsp', 'tbsp']);
 /** Things you can only buy whole. Plain counts (no unit) are treated the same. */
