@@ -239,6 +239,55 @@ function parseQuantity(quantity: string) {
   return { amount: Number(match[1]), unit: word ? UNITS.get(word) ?? word : null };
 }
 
+/** A quantity while it's being edited: the amount as typed, and the chosen unit. */
+export type QuantityDraft = { amount: string; unit: string | null };
+
+export const EMPTY_QUANTITY: QuantityDraft = { amount: '', unit: null };
+
+/** "400 g" → 400 and g. Anything that isn't a quantity is kept as the amount. */
+export function splitQuantity(quantity: string): QuantityDraft {
+  const parsed = parseQuantity(quantity);
+  return parsed ? { amount: String(parsed.amount), unit: parsed.unit } : { amount: quantity, unit: null };
+}
+
+/**
+ * The reverse of splitQuantity. A unit typed with the amount ("400g") wins over
+ * the chosen one. A unit with no amount gives just the unit, which
+ * QUANTITY_PATTERN rejects.
+ */
+export function joinQuantity({ amount, unit }: QuantityDraft): string {
+  const typed = parseQuantity(amount);
+  if (!typed) return amount.trim() || (unit ?? '');
+  const finalUnit = typed.unit ?? unit;
+  return finalUnit ? `${typed.amount} ${unitLabel(finalUnit, typed.amount)}` : String(typed.amount);
+}
+
+/**
+ * One line of an imported .txt or .csv list, or null if it has no name. Reads
+ * "Sweetcorn, 400g", "Sweetcorn, 400, g", "400g sweetcorn" and "Sweetcorn 400g".
+ * Without a comma, a number only counts as a quantity when it has a known unit,
+ * so names like "7 Up" are left alone.
+ */
+export function parseImportLine(line: string): { name: string; quantity: string } | null {
+  const [name, quantity = '', unit = ''] = line.split(',').map((p) => p.trim());
+  if (!name) return null;
+  if (quantity) {
+    const draft = splitQuantity(quantity);
+    return { name, quantity: joinQuantity({ ...draft, unit: draft.unit ?? UNITS.get(unit.toLowerCase()) ?? null }) };
+  }
+
+  const trailing = /^(.*[^\s:–—-])[\s:–—-]+(\d+(?:\.\d+)?\s*([a-z]+))$/i.exec(name);
+  if (trailing && UNITS.has(trailing[3].toLowerCase())) {
+    return { name: trailing[1], quantity: joinQuantity({ amount: trailing[2], unit: null }) };
+  }
+  const leading = parseIngredient(name);
+  if (leading.unit && leading.amount != null) {
+    const need = toNeed(leading, 1);
+    return { name: need.name, quantity: formatQuantity(need.amount!, need.unit) };
+  }
+  return { name, quantity: '' };
+}
+
 /**
  * Adds what a recipe needs to a shopping list. Anything already on the list
  * and not ticked off has its quantity topped up; if the units can't be added

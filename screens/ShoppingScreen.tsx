@@ -3,6 +3,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -15,7 +16,17 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { z } from 'zod';
 import RecipesView from '../components/recipes/RecipesView';
-import { addNeedsToList, nameKey, Need, QUANTITY_PATTERN } from '../utils/ingredients';
+import QuantityInput from '../components/shopping/QuantityInput';
+import {
+  addNeedsToList,
+  EMPTY_QUANTITY,
+  joinQuantity,
+  nameKey,
+  Need,
+  parseImportLine,
+  QUANTITY_PATTERN,
+  splitQuantity,
+} from '../utils/ingredients';
 import {
   applyRecords,
   buildSuggestions,
@@ -57,7 +68,6 @@ const ShoppingItemFormSchema = z.object({
   quantity: z
     .string()
     .trim()
-    // Units come from recipes and imported lists.
     .refine((v) => v === '' || QUANTITY_PATTERN.test(v), {
       message: 'Quantity must be a number, with a unit if you need one (e.g. 2, 1.5 or 500 g).',
     })
@@ -121,7 +131,7 @@ export default function ShoppingScreen() {
     itemsRef.current = items;
   }, [items]);
   const [itemName, setItemName] = useState('');
-  const [itemQty, setItemQty] = useState('');
+  const [itemQty, setItemQty] = useState(EMPTY_QUANTITY);
   const [itemCategory, setItemCategory] = useState<Category>(DEFAULT_CATEGORY);
   const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
   const [deliveryDate, setDeliveryDate] = useState<Date | null>(null);
@@ -149,7 +159,7 @@ export default function ShoppingScreen() {
   // Edit-item modal
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
-  const [editQty, setEditQty] = useState('');
+  const [editQty, setEditQty] = useState(EMPTY_QUANTITY);
   const [editCategory, setEditCategory] = useState<Category>(DEFAULT_CATEGORY);
 
   // ─── Load on mount ──────────────────────────────────────────────────────────
@@ -250,7 +260,7 @@ export default function ShoppingScreen() {
   function addItem() {
     const parsed = ShoppingItemFormSchema.safeParse({
       name: itemName,
-      quantity: itemQty,
+      quantity: joinQuantity(itemQty),
       category: itemCategory,
     });
     if (!parsed.success) {
@@ -268,7 +278,7 @@ export default function ShoppingScreen() {
     persist([...items, newItem]);
     remember([{ name: newItem.name, category: newItem.category }]);
     setItemName('');
-    setItemQty('');
+    setItemQty(EMPTY_QUANTITY);
     setItemCategory(DEFAULT_CATEGORY);
   }
 
@@ -350,10 +360,9 @@ export default function ShoppingScreen() {
       let skipped = 0;
 
       for (const line of lines) {
-        const parts = line.split(',').map((p) => p.trim());
-        const name = parts[0];
-        if (!name) continue;
-        const qty = parts[1] ?? '';
+        const parsed = parseImportLine(line);
+        if (!parsed) continue;
+        const { name, quantity } = parsed;
 
         if (items.some((i) => i.name.toLowerCase() === name.toLowerCase())) {
           skipped++;
@@ -362,7 +371,7 @@ export default function ShoppingScreen() {
         newItems.push({
           id: `${Date.now()}-${Math.random()}`,
           name,
-          quantity: qty,
+          quantity,
           checked: false,
           favorited: false,
           category: DEFAULT_CATEGORY,
@@ -420,7 +429,7 @@ export default function ShoppingScreen() {
   function openEditItem(item: ShoppingItem) {
     setEditingId(item.id);
     setEditName(item.name);
-    setEditQty(item.quantity);
+    setEditQty(splitQuantity(item.quantity));
     setEditCategory(item.category);
   }
 
@@ -428,7 +437,7 @@ export default function ShoppingScreen() {
     if (!editingId) return;
     const parsed = ShoppingItemFormSchema.safeParse({
       name: editName,
-      quantity: editQty,
+      quantity: joinQuantity(editQty),
       category: editCategory,
     });
     if (!parsed.success) {
@@ -827,16 +836,7 @@ export default function ShoppingScreen() {
             );
           })()}
 
-          <TextInput
-            className="border border-stone-200 dark:border-stone-700 rounded-lg px-3 py-2.5 text-[15px] text-stone-800 dark:text-stone-100 mb-3"
-            placeholder="Quantity (optional, numeric e.g. 2 or 1.5)…"
-            placeholderTextColor={theme.placeholder}
-            value={itemQty}
-            onChangeText={setItemQty}
-            keyboardType="decimal-pad"
-            returnKeyType="done"
-            onSubmitEditing={addItem}
-          />
+          <QuantityInput value={itemQty} onChange={setItemQty} onSubmitEditing={addItem} />
 
           <Text className="text-xs font-semibold text-stone-500 dark:text-stone-400 mb-1.5">Category</Text>
           <View className="flex-row flex-wrap mb-3" style={{ gap: 6 }}>
@@ -1025,75 +1025,71 @@ export default function ShoppingScreen() {
         transparent
         onRequestClose={() => setEditingId(null)}
       >
-        <Pressable
-          className="flex-1 bg-black/40 justify-end"
-          onPress={() => setEditingId(null)}
-        >
-          <Pressable className="bg-white dark:bg-stone-800 rounded-t-[20px] p-6 pb-10" onPress={() => {}}>
-            <Text className="text-xl font-bold text-stone-800 dark:text-stone-100 mb-4">Edit Item</Text>
+        <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+          <Pressable
+            className="flex-1 bg-black/40 justify-end"
+            onPress={() => setEditingId(null)}
+          >
+            <Pressable className="bg-white dark:bg-stone-800 rounded-t-[20px]" style={{ maxHeight: '90%' }} onPress={() => {}}>
+              <ScrollView contentContainerStyle={{ padding: 24, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+                <Text className="text-xl font-bold text-stone-800 dark:text-stone-100 mb-4">Edit Item</Text>
 
-            <TextInput
-              className="border border-stone-200 dark:border-stone-700 rounded-lg px-3 py-2.5 text-[15px] text-stone-800 dark:text-stone-100 mb-3"
-              placeholder="Item name…"
-              placeholderTextColor={theme.placeholder}
-              value={editName}
-              onChangeText={setEditName}
-              autoFocus
-            />
+                <TextInput
+                  className="border border-stone-200 dark:border-stone-700 rounded-lg px-3 py-2.5 text-[15px] text-stone-800 dark:text-stone-100 mb-3"
+                  placeholder="Item name…"
+                  placeholderTextColor={theme.placeholder}
+                  value={editName}
+                  onChangeText={setEditName}
+                  autoFocus
+                />
 
-            <TextInput
-              className="border border-stone-200 dark:border-stone-700 rounded-lg px-3 py-2.5 text-[15px] text-stone-800 dark:text-stone-100 mb-3"
-              placeholder="Quantity (optional, e.g. 2 or 500 g)…"
-              placeholderTextColor={theme.placeholder}
-              value={editQty}
-              onChangeText={setEditQty}
-              // Quantities from recipes have units, which the number pad can't type.
-              keyboardType={/[a-z]/i.test(items.find((i) => i.id === editingId)?.quantity ?? '') ? 'default' : 'decimal-pad'}
-            />
+                <QuantityInput value={editQty} onChange={setEditQty} />
 
-            <Text className="text-xs font-semibold text-stone-500 dark:text-stone-400 mb-1.5">Category</Text>
-            <View className="flex-row flex-wrap mb-4" style={{ gap: 6 }}>
-              {CATEGORIES.map((cat) => {
-                const selected = editCategory === cat;
-                return (
+                <Text className="text-xs font-semibold text-stone-500 dark:text-stone-400 mb-1.5">Category</Text>
+                <View className="flex-row flex-wrap mb-4" style={{ gap: 6 }}>
+                  {CATEGORIES.map((cat) => {
+                    const selected = editCategory === cat;
+                    return (
+                      <TouchableOpacity
+                        key={cat}
+                        className="rounded-full px-3 py-1 border"
+                        style={
+                          selected
+                            ? { backgroundColor: '#0d9488', borderColor: '#0d9488' }
+                            : { borderColor: '#e7e5e4' }
+                        }
+                        onPress={() => setEditCategory(cat)}
+                      >
+                        <Text
+                          className={`text-xs font-semibold ${
+                            selected ? 'text-white' : 'text-stone-500 dark:text-stone-400'
+                          }`}
+                        >
+                          {cat}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <View className="flex-row" style={{ gap: 12 }}>
                   <TouchableOpacity
-                    key={cat}
-                    className="rounded-full px-3 py-1 border"
-                    style={
-                      selected
-                        ? { backgroundColor: '#0d9488', borderColor: '#0d9488' }
-                        : { borderColor: '#e7e5e4' }
-                    }
-                    onPress={() => setEditCategory(cat)}
+                    className="flex-1 border-[1.5px] border-stone-200 dark:border-stone-700 rounded-lg py-3 items-center"
+                    onPress={() => setEditingId(null)}
                   >
-                    <Text
-                      className={`text-xs font-semibold ${
-                        selected ? 'text-white' : 'text-stone-500 dark:text-stone-400'
-                      }`}
-                    >
-                      {cat}
-                    </Text>
+                    <Text className="text-[15px] font-semibold text-stone-500 dark:text-stone-400">Cancel</Text>
                   </TouchableOpacity>
-                );
-              })}
-            </View>
-
-            <View className="flex-row" style={{ gap: 12 }}>
-              <TouchableOpacity
-                className="flex-1 border-[1.5px] border-stone-200 dark:border-stone-700 rounded-lg py-3 items-center"
-                onPress={() => setEditingId(null)}
-              >
-                <Text className="text-[15px] font-semibold text-stone-500 dark:text-stone-400">Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                className="flex-1 bg-teal-600 rounded-lg py-3 items-center"
-                onPress={saveEditItem}
-              >
-                <Text className="text-[15px] font-bold text-white">Save</Text>
-              </TouchableOpacity>
-            </View>
+                  <TouchableOpacity
+                    className="flex-1 bg-teal-600 rounded-lg py-3 items-center"
+                    onPress={saveEditItem}
+                  >
+                    <Text className="text-[15px] font-bold text-white">Save</Text>
+                  </TouchableOpacity>
+                </View>
+              </ScrollView>
+            </Pressable>
           </Pressable>
-        </Pressable>
+        </KeyboardAvoidingView>
       </Modal>
     </SafeAreaView>
   );
