@@ -29,9 +29,10 @@ A personal planner for Android and iOS, built with Expo and React Native. It kee
 
 ### 🛒 Shopping
 - Shopping list grouped by category (Fresh Food, Frozen Food, Bakery, Drinks, Household, Other)
+- Quantities with units, such as 400 g, 2 packs or 1.5 l
 - Quick-add from a catalogue of common items, favourites, and things you've bought before
 - Save lists with an optional delivery date and reload them later
-- Import a list from a `.txt` or `.csv` file
+- Import a list from a `.txt` or `.csv` file, one item per line. Quantities are read from `Sweetcorn, 400g`, `Sweetcorn, 400, g`, `400g sweetcorn` or `Sweetcorn 400g`.
 
 ### 🍳 Recipes (in the Shopping tab)
 - Save recipes with servings, cooking time, ingredients and method. Type or paste ingredients one per line.
