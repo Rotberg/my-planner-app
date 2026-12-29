@@ -1,7 +1,8 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Alert } from 'react-native';
-import { deleteRows, insertRows, Row, selectRows, updateRows } from './localDb';
+import { deleteRows, insertRows, insertRowsUnless, Row, selectRows, updateRows } from './localDb';
+import { recipeKey } from './recipeImport';
 
 export type RecipeInput = {
   name: string;
@@ -15,8 +16,6 @@ export type RecipeInput = {
 };
 
 export type Recipe = Row & RecipeInput;
-
-export const MAX_SERVES = 50;
 
 /** 90 → "1 hr 30 min". */
 export function formatMinutes(minutes: number): string {
@@ -67,11 +66,32 @@ export function useRecipes() {
   );
 
   const addRecipe = useCallback((input: RecipeInput) => run(() => insertRows<Recipe>('recipes', [input])), [run]);
+  /**
+   * Adds recipes from a file, leaving out any whose name is already used.
+   * Resolves to how many were added, or null (after alerting) if saving failed.
+   */
+  const importRecipes = useCallback(
+    async (inputs: RecipeInput[]): Promise<number | null> => {
+      const unique = [...new Map(inputs.map((r) => [recipeKey(r.name), r])).values()];
+      let added = 0;
+      const ok = await run(async () => {
+        const rows = await insertRowsUnless<Recipe>(
+          'recipes',
+          unique,
+          (stored, row) => recipeKey(String(stored.name)) === recipeKey(String(row.name))
+        );
+        added = rows.length;
+      });
+      return ok ? added : null;
+    },
+    [run]
+  );
+
   const updateRecipe = useCallback(
     (id: string, input: RecipeInput) => run(() => updateRows('recipes', (r) => r.id === id, () => input)),
     [run]
   );
   const deleteRecipe = useCallback((id: string) => run(() => deleteRows('recipes', (r) => r.id === id)), [run]);
 
-  return { recipes, loaded, loadError, reload, addRecipe, updateRecipe, deleteRecipe };
+  return { recipes, loaded, loadError, reload, addRecipe, importRecipes, updateRecipe, deleteRecipe };
 }

@@ -1,6 +1,8 @@
+import * as DocumentPicker from 'expo-document-picker';
 import React, { useState } from 'react';
-import { ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Need, parseIngredients } from '../../utils/ingredients';
+import { parseRecipeFile } from '../../utils/recipeImport';
 import { formatMinutes, Recipe, RecipeInput, useRecipes } from '../../utils/recipes';
 import { useTheme } from '../../utils/theme';
 import RecipeDetail from './RecipeDetail';
@@ -24,7 +26,7 @@ function summary(recipe: Recipe) {
 /** The Recipes section of the Shopping tab: a searchable list, or one open recipe. */
 export default function RecipesView({ onAddToList }: Props) {
   const theme = useTheme();
-  const { recipes, loaded, loadError, reload, addRecipe, updateRecipe, deleteRecipe } = useRecipes();
+  const { recipes, loaded, loadError, reload, addRecipe, importRecipes, updateRecipe, deleteRecipe } = useRecipes();
   const [query, setQuery] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -45,6 +47,38 @@ export default function RecipesView({ onAddToList }: Props) {
     // Keep the form open if the save failed (the hook has already alerted).
     const ok = editing ? await updateRecipe(editing.id, input) : await addRecipe(input);
     if (ok) setFormOpen(false);
+  }
+
+  async function importFromFile() {
+    let text: string;
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ['text/plain', '*/*'],
+        copyToCacheDirectory: true,
+      });
+      if (result.canceled) return;
+      text = await (await fetch(result.assets[0].uri)).text();
+    } catch (e) {
+      console.error('Failed to read recipe file:', e);
+      Alert.alert('Import failed', 'Could not read the file. Make sure it is a .txt file.');
+      return;
+    }
+
+    const { recipes: found, problems } = parseRecipeFile(text);
+    // The hook has already alerted if saving failed.
+    const added = found.length > 0 ? await importRecipes(found) : 0;
+    if (added == null) return;
+    const skipped = found.length - added;
+    Alert.alert(
+      added > 0 || skipped > 0 ? 'Import complete' : 'No recipes imported',
+      [
+        `Added ${added} recipe${added !== 1 ? 's' : ''}.`,
+        skipped > 0 ? `Skipped ${skipped} you already have.` : null,
+        problems.length > 0 ? `Couldn’t read ${problems.length}:\n${problems.slice(0, 5).join('\n')}` : null,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    );
   }
 
   async function remove() {
@@ -86,6 +120,12 @@ export default function RecipesView({ onAddToList }: Props) {
                 onPress={() => openForm(null)}
               >
                 <Text className="text-white text-[15px] font-bold">+ New Recipe</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                className="border border-stone-200 dark:border-stone-700 rounded-lg py-2.5 items-center mb-3"
+                onPress={importFromFile}
+              >
+                <Text className="text-sm font-semibold text-stone-500 dark:text-stone-400">Import .txt</Text>
               </TouchableOpacity>
 
               {recipes.length > 0 && (
